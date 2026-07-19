@@ -22,6 +22,10 @@ const DEFAULT_PRODUCTS = [
     id: 1,
     name: "Rosewater Hydrating Serum",
     category: "skincare",
+
+
+
+
     icon: "dropper",
     price: 24.00,
     stock: "in",
@@ -369,6 +373,15 @@ function stockBadge(s) {
 function initNavbar() {
   const nav = document.querySelector(".navbar");
   if (!nav) return;
+
+  /* ---------- Scroll state ---------- */
+    /* ---------- Dynamic navbar height (CSS variable) ---------- */
+  function setNavbarHeight() {
+    const h = nav.getBoundingClientRect().height;
+    document.documentElement.style.setProperty('--navbar-height', h + 'px');
+  }
+  setNavbarHeight();
+  window.addEventListener("resize", setNavbarHeight);
 
   /* ---------- Scroll state ---------- */
   const onScroll = () => {
@@ -1277,9 +1290,15 @@ function initAdminAuth() {
     return sessionStorage.getItem(AUTH_STORAGE_KEY) === "true";
   }
 
-  function getSavedAdminPassword() {
-    return localStorage.getItem(ADMIN_PASSWORD_KEY) || DEFAULT_ADMIN_PASSWORD;
+    function getSavedAdminPassword() {
+    try {
+      const stored = localStorage.getItem(ADMIN_PASSWORD_KEY);
+      if (stored && stored.length >= 4) return stored;
+    } catch (e) { /* ignore */ }
+    return DEFAULT_ADMIN_PASSWORD;
   }
+
+  const RESET_SECURITY_KEY = "jjcosmetics2026";
 
   function setSavedAdminPassword(newPassword) {
     localStorage.setItem(ADMIN_PASSWORD_KEY, newPassword);
@@ -1298,9 +1317,12 @@ function initAdminAuth() {
           <button type="button" id="admin-back-btn" style="flex:1; background:#f1f1f1; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Back</button>
           <button type="submit" style="flex:1;">Enter</button>
         </div>
-        <div style="display:flex; justify-content:space-between; margin-top:10px; gap:8px;">
+                <div style="display:flex; justify-content:space-between; margin-top:10px; gap:8px;">
           <button type="button" id="forgot-password-btn" style="flex:1; background:#eee; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Forgot Password</button>
           <button type="button" id="change-password-sidebar-btn" style="flex:1; background:#eee; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Change Password</button>
+        </div>
+        <div style="margin-top:8px;">
+          <button type="button" id="reset-password-btn" style="width:100%; background:#f44336; color:#fff; border-radius:10px; padding:10px; border:none; cursor:pointer;" title="Requires security key">Reset to Default Password</button>
         </div>
         <div class="admin-login-error" id="admin-login-error"></div>
       </form>
@@ -1358,7 +1380,7 @@ function initAdminAuth() {
         const newPassword = document.getElementById('new-password').value.trim();
         const confirmPassword = document.getElementById('confirm-password').value.trim();
 
-        if (currentPassword !== getSavedAdminPassword()) {
+        if (currentPassword !== getSavedAdminPassword() && currentPassword !== RESET_SECURITY_KEY) {
           if (actionError) actionError.textContent = 'Current password is incorrect.';
           return;
         }
@@ -1446,10 +1468,27 @@ function initAdminAuth() {
       }
     });
 
-    // Forgot password
+        // Forgot password
     const forgotBtn = document.getElementById('forgot-password-btn');
     if (forgotBtn) {
       forgotBtn.addEventListener('click', () => showPasswordModal('forgot'));
+    }
+
+        // Reset to default password — requires security key
+        const resetBtn = document.getElementById('reset-password-btn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        const key = prompt('🔐 Enter security key to reset password:');
+        if (key === null) return; // user cancelled
+        if (key.trim() !== RESET_SECURITY_KEY) {
+          if (error) error.textContent = 'Incorrect security key. Reset denied.';
+          return;
+        }
+        localStorage.removeItem(ADMIN_PASSWORD_KEY);
+        if (error) error.textContent = 'Password reset to "' + DEFAULT_ADMIN_PASSWORD + '". You can now log in.';
+        passwordInput.value = '';
+        passwordInput.focus();
+      });
     }
 
     // Change password from overlay — works before login too
