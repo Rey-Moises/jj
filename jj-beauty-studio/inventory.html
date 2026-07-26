@@ -111,7 +111,12 @@
                 <option value="out">Out of Stock</option>
               </select>
             </div>
-            <button id="add-product-btn" class="btn btn-primary">Add Product</button>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="add-product-btn" class="btn btn-primary">Add Product</button>
+              <button id="stock-action-btn" class="btn btn-primary">Stock In / Stock Out</button>
+              <button id="discount-btn" class="btn btn-primary">Discount</button>
+              <button id="add-category-btn" class="btn btn-primary">Add Category</button>
+            </div>
           </div>
         </div>
 
@@ -207,9 +212,11 @@
           <div class="form-group">
             <label for="inventory-edit-category">Category</label>
             <select id="inventory-edit-category" name="category">
+              <option value="">— No category —</option>
               <option value="skincare">Skincare</option>
               <option value="makeup">Makeup</option>
               <option value="bags">Bags</option>
+              <option value="accessories">Accessories</option>
             </select>
           </div>
           <div class="form-group">
@@ -218,13 +225,7 @@
           </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-group" style="flex:1 1 100%;">
-            <label for="inventory-edit-quantity">Stock Quantity</label>
-            <input id="inventory-edit-quantity" name="quantity" type="number" min="0" required>
-            <small style="color:var(--ink-soft); display:block; margin-top:4px;">Quantity alone determines stock status: 6+ In Stock, 1–5 Low Stock, 0 Out of Stock.</small>
-          </div>
-        </div>
+                <!-- Stock Quantity removed — managed exclusively via Stock In/Stock Out feature -->
 
         <div class="form-group">
           <label for="inventory-edit-short">Short Description</label>
@@ -270,7 +271,7 @@
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return DEFAULT_INVENTORY_PRODUCTS;
         const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed) || !parsed.length) return DEFAULT_INVENTORY_PRODUCTS;
+        if (!Array.isArray(parsed)) return DEFAULT_INVENTORY_PRODUCTS;
         return parsed.map((product) => ({
           ...product,
           stock: product.stock || "in",
@@ -285,7 +286,64 @@
 
     let products = loadInventoryProducts();
 
-    const categoryLabels = { skincare: "Skincare", makeup: "Makeup", bags: "Bags" };
+    const CATEGORY_STORAGE_KEY = "custom_categories_v1";
+    const DELETED_CATEGORY_STORAGE_KEY = "deleted_categories_v1";
+    const baseCategoryLabels = { skincare: "Skincare", makeup: "Makeup", bags: "Bags", accessories: "Accessories" };
+
+    function loadCustomCategories() {
+      try {
+        const raw = localStorage.getItem(CATEGORY_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) { return []; }
+    }
+
+    function saveCustomCategories(list) {
+      localStorage.setItem(CATEGORY_STORAGE_KEY, JSON.stringify(list));
+    }
+
+    function loadDeletedCategories() {
+      try {
+        const raw = localStorage.getItem(DELETED_CATEGORY_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) { return []; }
+    }
+
+    function saveDeletedCategories(list) {
+      localStorage.setItem(DELETED_CATEGORY_STORAGE_KEY, JSON.stringify(list));
+    }
+
+    function getCategoryLabels() {
+      const deleted = new Set(loadDeletedCategories());
+      const labels = { ...baseCategoryLabels };
+      loadCustomCategories().forEach((c) => { labels[c.value] = c.label; });
+      Object.keys(labels).forEach((value) => {
+        if (deleted.has(value)) delete labels[value];
+      });
+      return labels;
+    }
+
+    // Populate every category <select> in the page (filter, add form, edit form)
+    // with base + custom categories, preserving each select's current value.
+    function refreshCategorySelects() {
+      const labels = getCategoryLabels();
+      const selects = [
+        document.getElementById("inventory-category"),
+        document.getElementById("f-category"),
+        document.getElementById("inventory-edit-category")
+      ];
+      selects.forEach((select) => {
+        if (!select) return;
+        const current = select.value;
+        const hasAllOption = select.id === "inventory-category";
+        select.innerHTML = (hasAllOption ? '<option value="all">All Categories</option>' : '') +
+          Object.entries(labels).map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+        if ([...select.options].some(o => o.value === current)) select.value = current;
+      });
+    }
+
+    let categoryLabels = getCategoryLabels();
     const statusLabels = { in: "In Stock", low: "Low Stock", out: "Out of Stock" };
 
     const searchInput = document.getElementById("inventory-search");
@@ -301,11 +359,12 @@
     const editNameInput = document.getElementById("inventory-edit-name");
     const editCategoryInput = document.getElementById("inventory-edit-category");
     const editPriceInput = document.getElementById("inventory-edit-price");
-    const editQuantityInput = document.getElementById("inventory-edit-quantity");
+    // editQuantityInput removed — quantity managed via Stock In/Stock Out
     const editShortInput = document.getElementById("inventory-edit-short");
     const editDescriptionInput = document.getElementById("inventory-edit-description");
     let editingId = null;
     let selectedAlertId = null;
+    let pendingDeleteId = null;
 
     function getStatus(quantity) {
       if (!Number.isFinite(quantity) || quantity <= 0) return "out";
@@ -357,7 +416,10 @@
 
     modalCloseBtns.forEach((btn) => btn.addEventListener("click", closeAdminModal));
     document.querySelectorAll("[data-confirm-close]").forEach((button) => {
-      button.addEventListener("click", () => confirmModal?.classList.remove("open"));
+      button.addEventListener("click", () => {
+        confirmModal?.classList.remove("open");
+        pendingDeleteId = null;
+      });
     });
 
     addProductBtn?.addEventListener("click", () => {
@@ -372,12 +434,12 @@
       event.preventDefault();
       if (!productForm) return;
 
-      const formData = new FormData(productForm);
+            const formData = new FormData(productForm);
       const name = (formData.get("name") || "").toString().trim();
-      const category = (formData.get("category") || "skincare").toString();
+      const category = (formData.get("category") || "").toString().trim();
       const price = Number(formData.get("price") || 0);
-      const rawQuantity = formData.get("quantity");
-      const quantity = rawQuantity === null || rawQuantity === "" ? 1 : Number(rawQuantity);
+      // Stock starts at 0 — managed exclusively via Stock In/Stock Out
+      const quantity = 0;
       const stock = getStockFromQuantity(quantity);
       const shortDesc = (formData.get("short") || "").toString().trim();
       const description = (formData.get("description") || "").toString().trim();
@@ -495,11 +557,10 @@
     window.addEventListener("products-updated", syncProductsFromStorage);
 
     function openEditModal(product) {
-      editingId = product.id;
+            editingId = product.id;
       editNameInput.value = product.name || "";
-      editCategoryInput.value = product.category || "skincare";
+      editCategoryInput.value = product.category || "";
       editPriceInput.value = product.price ?? "";
-      editQuantityInput.value = product.quantity ?? getQuantityFromStock(product.stock || "in");
       editShortInput.value = product.short || "";
       editDescriptionInput.value = product.description || "";
       editModal.classList.add("open");
@@ -524,12 +585,10 @@
 
     editForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      const formData = new FormData(editForm);
+            const formData = new FormData(editForm);
       const name = (formData.get("name") || "").toString().trim();
-      const category = (formData.get("category") || "skincare").toString();
+      const category = (formData.get("category") || "").toString().trim();
       const price = Number(formData.get("price") || 0);
-      const quantity = Number(formData.get("quantity") || 0);
-      const stock = getStockFromQuantity(quantity);
       const short = (formData.get("short") || "").toString().trim();
       const description = (formData.get("description") || "").toString().trim();
 
@@ -538,19 +597,22 @@
         return;
       }
 
-      const index = products.findIndex((item) => String(item.id) === String(editingId));
+            const index = products.findIndex((item) => String(item.id) === String(editingId));
       if (index === -1) {
         showToast("Product could not be updated.");
         return;
       }
+
+      // Preserve existing quantity — Stock In/Stock Out handles it
+      const existingQuantity = products[index].quantity ?? 0;
 
       products[index] = {
         ...products[index],
         name,
         category,
         price,
-        stock,
-        quantity,
+        stock: getStockFromQuantity(existingQuantity),
+        quantity: existingQuantity,
         short,
         description,
         lastUpdated: "Just updated"
@@ -816,18 +878,18 @@
       }
     });
 
-    function restockProduct(id) {
+        function restockProduct(id) {
       const index = products.findIndex((p) => String(p.id) === String(id));
       if (index === -1) { showToast('Product not found'); return; }
-      const defaultQty = getQuantityFromStock('in');
-      products[index].quantity = defaultQty;
-      products[index].stock = getStockFromQuantity(defaultQty);
+      const previousQty = Number(products[index].quantity ?? 0);
+      const restockQty = 20;
+      const updatedQty = previousQty + restockQty;
+      products[index].quantity = updatedQty;
+      products[index].stock = getStockFromQuantity(updatedQty);
       products[index].lastUpdated = 'Just updated';
       saveProductsToStorage();
       window.dispatchEvent(new Event('products-updated'));
-      showToast(`${products[index].name} restocked to ${defaultQty}`);
-      // Open edit modal so admin can fine-tune if needed
-      openEditModal(products[index]);
+      showToast(`${products[index].name} restocked by ${restockQty} units to ${updatedQty}`);
     }
 
     function renderTable() {
@@ -862,15 +924,15 @@
           <td><div class="row-name">${item.name}</div></td>
           <td>${item.id}</td>
           <td>${categoryLabels[item.category] || item.category}</td>
-          <td>₱${Number(item.price).toFixed(2)}</td>
+          <td><div style="display:flex; flex-direction:column; gap:2px; white-space:nowrap;">${item.discount && item.discount.percentage > 0 ? `<span style="text-decoration:line-through; color:var(--ink-faint); font-size:.82rem;">₱${Number(item.price).toFixed(2)}</span><strong style="color:var(--rose-deep);">₱${Number(item.discount.discountedPrice).toFixed(2)}</strong>` : `<strong>₱${Number(item.price).toFixed(2)}</strong>`}</div></td>
           <td>${item.quantity}</td>
           <td><span class="${getBadgeClass(getStatus(item.quantity))}"><span class="dot"></span>${statusLabels[getStatus(item.quantity)]}</span></td>
           <td>${item.lastUpdated}</td>
-          <td class="sticky-action-cell">
+                    <td class="sticky-action-cell">
             <div class="inventory-action-group">
-              <button class="btn btn-outline btn-sm" data-action="view" data-id="${item.id}">View</button>
-              <button class="btn btn-outline btn-sm" data-action="edit" data-id="${item.id}">Edit</button>
-              <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${item.id}">Delete</button>
+              <button class="btn btn-outline btn-sm" data-action="view" data-id="${item.id}" title="View product details">View</button>
+              <button class="btn btn-outline btn-sm" data-action="edit" data-id="${item.id}" title="Edit product">Edit</button>
+              <button class="btn btn-ghost btn-sm" data-action="delete" data-id="${item.id}" title="Delete product">Delete</button>
             </div>
           </td>
         </tr>
@@ -899,11 +961,9 @@
           if (action === "delete") {
             const prod = products.find((p) => String(p.id) === String(productId));
             if (!prod) return;
-            products = products.filter((p) => String(p.id) !== String(productId));
-            saveProductsToStorage();
-            window.dispatchEvent(new Event('products-updated'));
-            renderSummary(); renderChart(); renderAlerts(); renderTable();
-            showToast(`${prod.name} deleted`);
+            pendingDeleteId = productId;
+            if (confirmProductName) confirmProductName.textContent = prod.name;
+            if (confirmModal) confirmModal.classList.add("open");
             return;
           }
 
@@ -912,11 +972,120 @@
       });
     }
 
+    confirmModal?.addEventListener("click", (e) => {
+      if (e.target === confirmModal) {
+        confirmModal.classList.remove("open");
+        pendingDeleteId = null;
+      }
+    });
+
+    confirmDeleteBtn?.addEventListener("click", () => {
+      if (!pendingDeleteId) return;
+      const prod = products.find((p) => String(p.id) === String(pendingDeleteId));
+      products = products.filter((p) => String(p.id) !== String(pendingDeleteId));
+      saveProductsToStorage();
+      window.dispatchEvent(new Event('products-updated'));
+      confirmModal?.classList.remove("open");
+      renderSummary(); renderChart(); renderAlerts(); renderTable();
+      if (prod) showToast(`${prod.name} deleted`);
+      pendingDeleteId = null;
+    });
+
     [searchInput, categoryFilter, statusFilter].forEach((element) => {
       element.addEventListener("input", renderTable);
       element.addEventListener("change", renderTable);
     });
 
+    // ==================== ADD CATEGORY ====================
+    const addCategoryBtn = document.getElementById('add-category-btn');
+    const categoryModal = document.getElementById('category-modal');
+    const categoryForm = document.getElementById('category-form');
+    const categoryNameInput = document.getElementById('category-name');
+    const categoryFormError = document.getElementById('category-form-error');
+
+    if (addCategoryBtn && categoryModal && categoryForm) {
+      addCategoryBtn.addEventListener('click', function(){
+        categoryNameInput.value = '';
+        if (categoryFormError) categoryFormError.textContent = '';
+        categoryModal.classList.add('open');
+        categoryNameInput.focus();
+      });
+
+      categoryModal.addEventListener('click', function(e){
+        if (e.target === categoryModal || e.target.closest('[data-category-close]')) {
+          categoryModal.classList.remove('open');
+        }
+      });
+
+      categoryForm.addEventListener('submit', function(e){
+        e.preventDefault();
+        const name = categoryNameInput.value.trim();
+        if (!name) return;
+        const value = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+        const existingLabels = getCategoryLabels();
+        if (!value || existingLabels[value]) {
+          if (categoryFormError) categoryFormError.textContent = 'That category already exists or is invalid.';
+          return;
+        }
+        let custom = loadCustomCategories();
+        custom.push({ value, label: name });
+        saveCustomCategories(custom);
+
+        const deleted = loadDeletedCategories();
+        const restored = deleted.filter((item) => item !== value);
+        if (restored.length !== deleted.length) {
+          saveDeletedCategories(restored);
+          window.dispatchEvent(new Event('products-updated'));
+        }
+
+        categoryLabels = getCategoryLabels();
+        refreshCategorySelects();
+        renderCategoryList();
+        renderTable();
+        categoryModal.classList.remove('open');
+        showToast(`"${name}" category added`);
+      });
+    }
+
+    function renderCategoryList() {
+      const categoryList = document.getElementById('category-list');
+      if (!categoryList) return;
+      const labels = getCategoryLabels();
+      const entries = Object.entries(labels);
+      if (!entries.length) {
+        categoryList.innerHTML = '<p style="margin:0; color:var(--ink-soft);">No categories available.</p>';
+        return;
+      }
+      categoryList.innerHTML = entries.map(([value, label]) => `
+        <div class="category-item" style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; border:1px solid var(--line); border-radius:12px;">
+          <span>${label}</span>
+          <button type="button" class="btn btn-sm btn-ghost delete-category-btn" data-category="${value}" style="min-width:auto; padding:8px 12px;">Delete</button>
+        </div>
+      `).join('');
+      categoryList.querySelectorAll('.delete-category-btn').forEach((button) => {
+        button.addEventListener('click', () => {
+          const value = button.dataset.category;
+          if (!value) return;
+          const custom = loadCustomCategories();
+          const deleted = loadDeletedCategories();
+          if (custom.some((item) => item.value === value)) {
+            saveCustomCategories(custom.filter((item) => item.value !== value));
+          } else if (!deleted.includes(value)) {
+            deleted.push(value);
+            saveDeletedCategories(deleted);
+          }
+          categoryLabels = getCategoryLabels();
+          refreshCategorySelects();
+          renderCategoryList();
+          renderTable();
+          window.dispatchEvent(new Event('products-updated'));
+          showToast('Category deleted.');
+        });
+      });
+    }
+
+    refreshCategorySelects();
+    renderCategoryList();
     renderSummary();
     renderChart();
     renderSalesDistribution();
@@ -947,6 +1116,7 @@
           <div class="form-group">
             <label for="f-category">Category</label>
             <select id="f-category" name="category">
+              <option value="">— No category —</option>
               <option value="skincare">Skincare</option>
               <option value="makeup">Makeup</option>
               <option value="bags">Bags</option>
@@ -958,13 +1128,7 @@
             <input type="number" id="f-price" name="price" step="0.01" min="0" placeholder="24.00" required>
           </div>
         </div>
-        <div class="form-row">
-          <div class="form-group" style="flex:1 1 100%;">
-            <label for="f-quantity">Stock Quantity</label>
-            <input type="number" id="f-quantity" name="quantity" min="0" step="1" placeholder="12">
-            <small style="color:var(--ink-soft); display:block; margin-top:4px;">Quantity alone determines stock status: 13+ In Stock, 1–12 Low Stock, 0 Out of Stock.</small>
-          </div>
-        </div>
+                <!-- Stock Quantity removed — managed exclusively via Stock In/Stock Out feature -->
         <div class="form-group">
           <label for="f-image">Product Image</label>
           <input type="file" id="f-image" name="image" accept="image/*">
@@ -1002,6 +1166,175 @@
   </div>
 
   
+    <!-- ============ STOCK IN / STOCK OUT MODAL ============ -->
+  <div class="modal-overlay" id="stock-action-modal">
+    <div class="modal" style="max-width:700px;">
+      <div class="modal-head">
+        <div>
+          <h3 id="stock-action-title">Stock In / Stock Out</h3>
+          <p id="stock-action-subtitle">Adjust stock quantities for any product.</p>
+        </div>
+        <button class="modal-close" type="button" data-stock-close aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
+      </div>
+      <div class="stock-search-wrapper">
+        <label for="stock-search-input" style="display:block; font-size:.9rem; color:var(--ink-soft); margin-bottom:8px;">Search products</label>
+        <input id="stock-search-input" list="stock-product-suggestions" type="search" placeholder="Type product name to filter..." style="width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:12px; font-size:.95rem; background:var(--white); color:var(--ink); box-sizing:border-box;">
+        <datalist id="stock-product-suggestions"></datalist>
+      </div>
+      <div style="overflow-x:auto; margin-top:18px;">
+        <table class="admin-table" style="min-width:0; width:100%;">
+          <thead>
+            <tr>
+              <th style="white-space:nowrap;">Product Name</th>
+              <th style="white-space:nowrap;">Current Qty</th>
+              <th style="white-space:nowrap;">Stock In</th>
+              <th style="white-space:nowrap;">Stock Out</th>
+            </tr>
+          </thead>
+          <tbody id="stock-action-table-body"></tbody>
+        </table>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" type="button" data-stock-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ DISCOUNT MODAL ============ -->
+  <div class="modal-overlay" id="discount-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="discount-modal-title">Set Product Discount</h3>
+          <p id="discount-modal-subtitle">Select a product and apply a percentage discount.</p>
+        </div>
+        <button class="modal-close" type="button" data-discount-close aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
+      </div>
+            <form id="discount-form">
+        <div class="form-group">
+          <label for="discount-product-select">Product</label>
+          <div style="position:relative;">
+            <input type="text" id="discount-search" placeholder="Search product..." autocomplete="off" style="width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; margin-bottom:6px; font-size:.9rem; box-sizing:border-box;">
+            <div id="discount-search-suggestions" style="display:none; position:absolute; top:calc(100% - 4px); left:0; right:0; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 12px 30px rgba(0,0,0,.12); max-height:220px; overflow-y:auto; z-index:20;"></div>
+          </div>
+          <select id="discount-product-select" name="productId" required>
+            <option value="">— Select a product —</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="discount-percentage">Discount (%)</label>
+          <input type="number" id="discount-percentage" name="percentage" min="0" max="100" step="1" value="0" required>
+        </div>
+        <div id="discount-preview" style="margin-top:12px; padding:16px; border-radius:12px; background:var(--blush-soft); display:none;">
+          <div style="font-weight:700; margin-bottom:6px;">Live Preview</div>
+          <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+            <span style="font-size:1.2rem; color:var(--ink-soft);"><s id="discount-original-price">₱0.00</s></span>
+            <span style="font-size:1.4rem; color:var(--rose-deep); font-weight:700;" id="discount-discounted-price">₱0.00</span>
+            <span id="discount-badge" style="display:none; background:var(--rose-deep); color:white; padding:4px 10px; border-radius:999px; font-size:.75rem; font-weight:700;"></span>
+          </div>
+        </div>
+        <div class="form-group" id="discount-active-badge-container" style="display:none;">
+          <div style="display:flex; align-items:center; gap:8px; padding:10px 14px; border-radius:10px; background:var(--sage-bg);">
+            <span style="font-weight:600; color:#3F5B3E;">✔ Active discount applied</span>
+            <button type="button" id="discount-remove-btn" class="btn btn-sm" style="background:#A8514F; color:white; border:none; margin-left:auto;">Remove Discount</button>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-outline" type="button" data-discount-close>Cancel</button>
+          <button class="btn btn-primary" type="submit">Apply Discount</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ ADD CATEGORY MODAL ============ -->
+  <div class="modal-overlay" id="category-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3>Add Category</h3>
+          <p>Create a new product category for the catalog.</p>
+        </div>
+        <button class="modal-close" type="button" data-category-close aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></svg></button>
+      </div>
+      <form id="category-form">
+        <div class="form-group">
+          <label for="category-name">Category Name</label>
+          <input type="text" id="category-name" name="categoryName" placeholder="e.g. Fragrance" required>
+        </div>
+        <div class="admin-login-error" id="category-form-error"></div>
+        <div class="modal-actions">
+          <button class="btn btn-outline" type="button" data-category-close>Cancel</button>
+          <button class="btn btn-primary" type="submit">Add Category</button>
+        </div>
+      </form>
+      <div class="category-list-panel" style="margin-top:24px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px;">
+          <h4 style="margin:0; font-size:1rem;">Custom Categories</h4>
+          <span style="color:var(--ink-soft); font-size:.85rem;">Only custom categories can be deleted.</span>
+        </div>
+        <div id="category-list" style="display:flex; flex-direction:column; gap:10px;"> </div>
+      </div>
+    </div>
+  </div>
+
+    <style>
+      /* Stock In/Out modal: compact inline action controls */
+      .stock-action-controls{ display:flex; gap:6px; align-items:center; }
+      .stock-action-controls input[type="number"]{ width:60px; padding:6px 8px; border:1px solid var(--line); border-radius:8px; font-size:.85rem; text-align:center; }
+      .stock-action-controls .btn{ padding:6px 12px; font-size:.78rem; white-space:nowrap; min-width:0; flex:0 0 auto; }
+      /* Action buttons: prevent text wrapping */
+      .inventory-action-group .btn{ white-space:nowrap; min-width:50px; text-align:center; }
+      /* Mobile: stack Stock In/Out controls vertically + make modal content scrollable */
+      @media (max-width: 720px){
+        .stock-action-controls{ flex-direction:column; gap:4px; }
+        .stock-action-controls input[type="number"]{ width:100%; }
+        /* Stock In/Out modal table: switch to stacked card layout on mobile */
+        #stock-action-modal .modal{ padding: 16px; max-width:100vw; }
+        #stock-action-modal .admin-table,
+        #stock-action-modal .admin-table thead,
+        #stock-action-modal .admin-table tbody,
+        #stock-action-modal .admin-table tr,
+        #stock-action-modal .admin-table th,
+        #stock-action-modal .admin-table td{ display:block; }
+        #stock-action-modal .admin-table thead{ display:none; }
+        #stock-action-modal .admin-table tr{
+          padding: 12px;
+          margin-bottom: 12px;
+          background: var(--white);
+          border: 1px solid var(--line);
+          border-radius: 12px;
+        }
+        #stock-action-modal .admin-table td{
+          padding: 6px 0;
+          border: none;
+          display:flex;
+          justify-content:space-between;
+          align-items:center;
+          gap:8px;
+          flex-wrap:wrap;
+        }
+        #stock-action-modal .admin-table td:first-child{
+          font-weight:700;
+          font-size:1rem;
+          border-bottom:1px solid var(--line);
+          margin-bottom:8px;
+          padding-bottom:10px;
+          display:block;
+          width:100%;
+        }
+        #stock-action-modal .stock-action-controls{ width:100%; }
+        #stock-action-modal .stock-action-controls input[type="number"]{ width:50px; }
+      }
+      /* Mobile modal buttons */
+      @media (max-width: 560px){
+        .modal-actions .btn{ width:100%; height:auto; min-height:44px; max-width:100%; box-sizing:border-box; }
+        /* Edit modal: ensure all content + buttons fit within modal padding */
+        #inventory-edit-modal .modal{ padding-bottom:24px; }
+        #inventory-edit-modal .modal-actions{ padding: 0; margin-top:24px; }
+      }
+    </style>
+
   <script>
     (function(){
       const btn = document.getElementById('admin-logout');
@@ -1009,11 +1342,363 @@
       btn.addEventListener('click', function(e){
         e.preventDefault();
         try{ sessionStorage.removeItem('jj_admin_authenticated'); }catch(_){ }
-        // use replace so user can't navigate back into admin accidentally
         window.location.replace('index.html');
       });
     })();
   </script>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', function(){
+      // ==================== STOCK IN / STOCK OUT ====================
+      const stockActionBtn = document.getElementById('stock-action-btn');
+      const stockModal = document.getElementById('stock-action-modal');
+      const stockTableBody = document.getElementById('stock-action-table-body');
+      const stockSearchInput = document.getElementById('stock-search-input');
+      const stockSuggestionList = document.getElementById('stock-product-suggestions');
+
+      function getProductsForStock() {
+        try {
+          const raw = localStorage.getItem('admin_products_v1');
+          if (!raw) return [];
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch(e) { return []; }
+      }
+
+      function getStockSearchQuery() {
+        return (stockSearchInput?.value || '').trim().toLowerCase();
+      }
+
+      function buildStockSuggestions(products, query) {
+        if (!stockSuggestionList) return;
+        const names = products
+          .map(p => p.name || '')
+          .filter(Boolean)
+          .map(name => name.trim())
+          .filter((value, index, self) => self.indexOf(value) === index);
+        const candidates = query ?
+          names.filter(name => name.toLowerCase().includes(query)).slice(0, 8)
+          : names.slice(0, 8);
+        stockSuggestionList.innerHTML = candidates.map(name => `<option value="${name}"></option>`).join('');
+      }
+
+      function saveStockProducts(prods) {
+        localStorage.setItem('admin_products_v1', JSON.stringify(prods));
+        window.dispatchEvent(new Event('products-updated'));
+      }
+
+      function getStockStatus(qty) {
+        if (!Number.isFinite(qty) || qty <= 0) return 'out';
+        if (qty <= 5) return 'low';
+        return 'in';
+      }
+
+      function renderStockTable() {
+        const prods = getProductsForStock();
+        const query = getStockSearchQuery();
+        const scored = prods
+          .map(p => {
+            const name = (p.name || '').toLowerCase();
+            let score = 0;
+            if (!query) score = 1;
+            if (name === query) score += 100;
+            if (name.startsWith(query)) score += 50;
+            if (name.includes(query)) score += 10;
+            return { p, score };
+          })
+          .filter(item => item.score > 0)
+          .sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            return (a.p.name || '').localeCompare(b.p.name || '');
+          });
+
+        buildStockSuggestions(prods, query);
+
+        if (!stockTableBody) return;
+        if (!scored.length) {
+          stockTableBody.innerHTML = `<tr><td colspan="4" style="padding:18px 0; text-align:center; color:var(--ink-soft);">No products match your search.</td></tr>`;
+          return;
+        }
+        stockTableBody.innerHTML = scored.map(({ p }) => `
+          <tr data-id="${p.id}">
+            <td><strong>${p.name}</strong></td>
+            <td class="stock-current-qty" data-id="${p.id}">${Number(p.quantity ?? 0)}</td>
+            <td>
+              <div class="stock-action-controls">
+                <input type="number" class="stock-in-input" min="1" step="1" value="1" placeholder="Qty">
+                <button class="btn btn-primary btn-sm stock-in-btn" type="button">+ Stock In</button>
+              </div>
+            </td>
+            <td>
+              <div class="stock-action-controls">
+                <input type="number" class="stock-out-input" min="1" step="1" value="1" placeholder="Qty">
+                <button class="btn btn-ghost btn-sm stock-out-btn" type="button">− Stock Out</button>
+              </div>
+            </td>
+          </tr>
+        `).join('');
+      }
+
+      function updateSummaryAndChart() {
+        const prods = getProductsForStock();
+        const total = prods.length;
+        const low = prods.filter(p => getStockStatus(Number(p.quantity ?? 0)) === 'low').length;
+        const out = prods.filter(p => getStockStatus(Number(p.quantity ?? 0)) === 'out').length;
+        document.getElementById('summary-total').textContent = total;
+        document.getElementById('summary-low').textContent = low;
+        document.getElementById('summary-out').textContent = out;
+        // Re-trigger chart/alert/sales render via event
+        if (typeof syncProductsFromStorage === 'function') {
+          syncProductsFromStorage();
+        } else {
+          window.dispatchEvent(new Event('products-updated'));
+        }
+      }
+
+      function handleStockAction(tr, isIn) {
+        const id = tr.dataset.id;
+        const input = isIn ? tr.querySelector('.stock-in-input') : tr.querySelector('.stock-out-input');
+        const qty = parseInt(input?.value, 10) || 1;
+        if (qty <= 0) { alert('Enter a quantity greater than 0.'); return; }
+
+        const prods = getProductsForStock();
+        const idx = prods.findIndex(p => String(p.id) === String(id));
+        if (idx === -1) return;
+
+        const current = Number(prods[idx].quantity ?? 0);
+        let newQty;
+        if (isIn) {
+          newQty = current + qty;
+        } else {
+          newQty = Math.max(0, current - qty);
+          if (newQty === 0 && current - qty < 0) {
+            alert('Stock Out would exceed available quantity. Clamped to 0.');
+          }
+        }
+        prods[idx].quantity = newQty;
+        prods[idx].stock = getStockStatus(newQty);
+        prods[idx].lastUpdated = 'Just updated';
+        saveStockProducts(prods);
+
+        // Update row in-place
+        const qtyCell = tr.querySelector('.stock-current-qty');
+        if (qtyCell) qtyCell.textContent = newQty;
+
+        updateSummaryAndChart();
+      }
+
+      if (stockActionBtn && stockModal && stockTableBody) {
+        if (stockSearchInput) {
+          stockSearchInput.addEventListener('input', renderStockTable);
+          stockSearchInput.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              renderStockTable();
+            }
+          });
+        }
+
+        stockActionBtn.addEventListener('click', function(){
+          if (stockSearchInput) stockSearchInput.value = '';
+          renderStockTable();
+          stockModal.classList.add('open');
+        });
+
+        stockModal.addEventListener('click', function(e){
+          if (e.target === stockModal || e.target.closest('[data-stock-close]')) {
+            stockModal.classList.remove('open');
+          }
+        });
+
+        stockTableBody.addEventListener('click', function(e){
+          const btn = e.target.closest('.stock-in-btn, .stock-out-btn');
+          if (!btn) return;
+          const tr = btn.closest('tr');
+          if (!tr) return;
+          const isIn = btn.classList.contains('stock-in-btn');
+          handleStockAction(tr, isIn);
+        });
+      }
+
+      // ==================== DISCOUNT MODAL ====================
+            const discountBtn = document.getElementById('discount-btn');
+      const discountModal = document.getElementById('discount-modal');
+      const discountForm = document.getElementById('discount-form');
+      const discountProductSelect = document.getElementById('discount-product-select');
+      const discountSearchInput = document.getElementById('discount-search');
+      const discountPercentageInput = document.getElementById('discount-percentage');
+      const discountOriginalPrice = document.getElementById('discount-original-price');
+      const discountDiscountedPrice = document.getElementById('discount-discounted-price');
+      const discountPreview = document.getElementById('discount-preview');
+      const discountBadge = document.getElementById('discount-badge');
+      const discountActiveContainer = document.getElementById('discount-active-badge-container');
+      const discountRemoveBtn = document.getElementById('discount-remove-btn');
+
+      function getDiscountProducts() {
+        try {
+          const raw = localStorage.getItem('admin_products_v1');
+          if (!raw) return [];
+          return JSON.parse(raw);
+        } catch(e) { return []; }
+      }
+
+      function saveDiscountProducts(prods) {
+        localStorage.setItem('admin_products_v1', JSON.stringify(prods));
+        window.dispatchEvent(new Event('products-updated'));
+      }
+
+            function populateDiscountProductSelect(selectedId) {
+        const prods = getDiscountProducts();
+        const searchTerm = (discountSearchInput?.value || '').trim().toLowerCase();
+        discountProductSelect.innerHTML = '<option value="">— Select a product —</option>';
+        const filtered = searchTerm ? prods.filter(p => p.name.toLowerCase().includes(searchTerm)) : prods;
+        if (!filtered.length) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = '— No products match —';
+          opt.disabled = true;
+          discountProductSelect.appendChild(opt);
+          return;
+        }
+        filtered.forEach(p => {
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = p.name;
+          if (String(p.id) === String(selectedId)) opt.selected = true;
+          discountProductSelect.appendChild(opt);
+        });
+      }
+
+      function updateDiscountPreview() {
+        const prods = getDiscountProducts();
+        const selectedId = discountProductSelect.value;
+        const pct = parseInt(discountPercentageInput.value, 10) || 0;
+        const product = prods.find(p => String(p.id) === String(selectedId));
+        if (!product) {
+          discountPreview.style.display = 'none';
+          discountActiveContainer.style.display = 'none';
+          return;
+        }
+        const originalPrice = Number(product.price ?? 0);
+        const discountedPrice = pct > 0 ? originalPrice * (1 - pct / 100) : originalPrice;
+
+        discountPreview.style.display = 'block';
+        discountOriginalPrice.textContent = `₱${originalPrice.toFixed(2)}`;
+        discountDiscountedPrice.textContent = `₱${Math.max(0, discountedPrice).toFixed(2)}`;
+
+        if (pct > 0) {
+          discountBadge.style.display = 'inline-block';
+          discountBadge.textContent = `-${pct}% off`;
+        } else {
+          discountBadge.style.display = 'none';
+        }
+
+        // Show active discount indicator if product has one
+        const hasDiscount = product.discount && product.discount.percentage > 0;
+        discountActiveContainer.style.display = hasDiscount ? 'block' : 'none';
+      }
+
+      if (discountBtn && discountModal && discountForm) {
+        discountBtn.addEventListener('click', function(){
+          populateDiscountProductSelect(null);
+          discountPercentageInput.value = 0;
+          discountPreview.style.display = 'none';
+          discountActiveContainer.style.display = 'none';
+          discountModal.classList.add('open');
+        });
+
+        discountModal.addEventListener('click', function(e){
+          if (e.target === discountModal || e.target.closest('[data-discount-close]')) {
+            discountModal.classList.remove('open');
+          }
+        });
+
+                discountProductSelect.addEventListener('change', updateDiscountPreview);
+        discountPercentageInput.addEventListener('input', updateDiscountPreview);
+        const discountSuggestions = document.getElementById('discount-search-suggestions');
+
+        function renderDiscountSuggestions() {
+          if (!discountSuggestions) return;
+          const term = (discountSearchInput.value || '').trim().toLowerCase();
+          if (!term) { discountSuggestions.style.display = 'none'; discountSuggestions.innerHTML = ''; return; }
+          const matches = getDiscountProducts().filter(p => p.name.toLowerCase().includes(term)).slice(0, 8);
+          if (!matches.length) {
+            discountSuggestions.innerHTML = '<div style="padding:10px 12px; color:var(--ink-soft); font-size:.85rem;">No products match</div>';
+            discountSuggestions.style.display = 'block';
+            return;
+          }
+          discountSuggestions.innerHTML = matches.map(p =>
+            `<div class="discount-suggestion-item" data-id="${p.id}" style="padding:10px 12px; cursor:pointer; font-size:.9rem; border-bottom:1px solid var(--line);">${p.name}</div>`
+          ).join('');
+          discountSuggestions.style.display = 'block';
+          discountSuggestions.querySelectorAll('.discount-suggestion-item').forEach(item => {
+            item.addEventListener('mouseenter', () => { item.style.background = 'var(--blush-soft)'; });
+            item.addEventListener('mouseleave', () => { item.style.background = ''; });
+            item.addEventListener('click', () => {
+              const id = item.dataset.id;
+              const prod = getDiscountProducts().find(p => String(p.id) === String(id));
+              discountSearchInput.value = prod ? prod.name : '';
+              populateDiscountProductSelect(id);
+              discountProductSelect.value = id;
+              updateDiscountPreview();
+              discountSuggestions.style.display = 'none';
+            });
+          });
+        }
+
+        if (discountSearchInput) {
+          discountSearchInput.addEventListener('input', function(){
+            populateDiscountProductSelect(discountProductSelect.value || null);
+            updateDiscountPreview();
+            renderDiscountSuggestions();
+          });
+          discountSearchInput.addEventListener('focus', renderDiscountSuggestions);
+          document.addEventListener('click', function(e){
+            if (!e.target.closest('#discount-search') && !e.target.closest('#discount-search-suggestions')) {
+              discountSuggestions.style.display = 'none';
+            }
+          });
+        }
+
+        discountRemoveBtn.addEventListener('click', function(){
+          const selectedId = discountProductSelect.value;
+          if (!selectedId) return;
+          const prods = getDiscountProducts();
+          const idx = prods.findIndex(p => String(p.id) === String(selectedId));
+          if (idx === -1) return;
+          delete prods[idx].discount;
+          saveDiscountProducts(prods);
+          updateDiscountPreview();
+          alert('Discount removed from this product.');
+          discountModal.classList.remove('open');
+        });
+
+        discountForm.addEventListener('submit', function(e){
+          e.preventDefault();
+          const selectedId = discountProductSelect.value;
+          const pct = parseInt(discountPercentageInput.value, 10) || 0;
+          if (!selectedId) { alert('Please select a product.'); return; }
+          if (pct <= 0) { alert('Discount must be greater than 0%.'); return; }
+          if (pct > 100) { alert('Discount cannot exceed 100%.'); return; }
+
+          const prods = getDiscountProducts();
+          const idx = prods.findIndex(p => String(p.id) === String(selectedId));
+          if (idx === -1) return;
+
+          const originalPrice = Number(prods[idx].price ?? 0);
+          prods[idx].discount = {
+            percentage: pct,
+            originalPrice: originalPrice,
+            discountedPrice: Math.max(0, originalPrice * (1 - pct / 100))
+          };
+          saveDiscountProducts(prods);
+          alert('Discount applied successfully!');
+          discountModal.classList.remove('open');
+        });
+      }
+    });
+  </script>
+
 <script src="dist/bundle.js"></script>
 </body>
 </html>

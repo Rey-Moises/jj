@@ -16,6 +16,58 @@ const AUTH_STORAGE_KEY = "jj_admin_authenticated";
 const ADMIN_PASSWORD_KEY = "jj_admin_password";
 const DEFAULT_ADMIN_PASSWORD = "1234";
 const LOW_STOCK_THRESHOLD = 12;
+const CUSTOM_CATEGORY_STORAGE_KEY = "custom_categories_v1";
+const DELETED_CATEGORY_STORAGE_KEY = "deleted_categories_v1";
+const BASE_CATEGORY_LABELS = {
+  skincare: "Skincare",
+  makeup: "Makeup",
+  bags: "Bags",
+  accessories: "Accessories"
+};
+
+function loadCustomCategoriesFromStorage() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_CATEGORY_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function getMergedCategoryLabels() {
+  const labels = { ...BASE_CATEGORY_LABELS };
+  const deleted = new Set(loadDeletedCategoriesFromStorage());
+  loadCustomCategoriesFromStorage().forEach((item) => {
+    if (!item || !item.value || !item.label) return;
+    labels[item.value] = item.label;
+  });
+  Object.keys(labels).forEach((value) => {
+    if (deleted.has(value)) delete labels[value];
+  });
+  return labels;
+}
+
+function loadDeletedCategoriesFromStorage() {
+  try {
+    const raw = localStorage.getItem(DELETED_CATEGORY_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (error) {
+    return [];
+  }
+}
+
+function renderFooterCategoryLinks() {
+  const categoryLabels = getMergedCategoryLabels();
+  const footerColumns = document.querySelectorAll('.site-footer .footer-col');
+  if (!footerColumns[1]) return;
+  const list = footerColumns[1].querySelector('ul');
+  if (!list) return;
+  list.innerHTML = Object.entries(categoryLabels)
+    .map(([value, label]) => `<li><a href="products.html?category=${encodeURIComponent(value)}">${label}</a></li>`)
+    .join('');
+}
 
 const DEFAULT_PRODUCTS = [
   {
@@ -205,12 +257,24 @@ function loadProductsFromStorage() {
 
 function getProducts() {
   const stored = loadProductsFromStorage();
-  return (Array.isArray(stored) && stored.length) ? stored : DEFAULT_PRODUCTS;
+  return Array.isArray(stored) ? stored : DEFAULT_PRODUCTS;
 }
 
 function saveProducts(products) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(products));
 }
+
+window.addEventListener("storage", (event) => {
+  if (!event.key || (event.key !== STORAGE_KEY && event.key !== CUSTOM_CATEGORY_STORAGE_KEY && event.key !== DELETED_CATEGORY_STORAGE_KEY && event.key !== CART_STORAGE_KEY)) return;
+  const page = window.location.pathname.split("/").pop() || "";
+  if (["", "index.html", "products.html", "product-details.html"].includes(page)) {
+    if (event.key === STORAGE_KEY) {
+      loadCart();
+      syncCartWithProducts();
+    }
+    window.location.reload();
+  }
+});
 
 /* ---------- Order History Helpers ---------- */
 function loadOrderHistory() {
@@ -395,9 +459,15 @@ function initNavbar() {
   const toggle = document.querySelector(".nav-toggle");
   const menu = document.querySelector(".mobile-menu");
   if (toggle && menu) {
-    toggle.addEventListener("click", () => menu.classList.toggle("open"));
+    toggle.addEventListener("click", () => {
+      menu.classList.toggle("open");
+      toggle.classList.toggle("open");
+    });
     menu.querySelectorAll("a").forEach(a =>
-      a.addEventListener("click", () => menu.classList.remove("open"))
+      a.addEventListener("click", () => {
+        menu.classList.remove("open");
+        toggle.classList.remove("open");
+      })
     );
   }
 
@@ -414,8 +484,11 @@ function initNavbar() {
   if (window.location.search.includes("_t=1")) {
     const overlay = document.getElementById("page-transition-overlay");
     if (overlay) {
-      // Clean the query param from the URL bar without reloading
-      const cleanUrl = window.location.pathname + window.location.hash;
+      // Clean the transition token from the URL bar without reloading,
+      // but preserve any other query params like ?id=123.
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("_t");
+      const cleanUrl = nextUrl.pathname + nextUrl.search + nextUrl.hash;
       window.history.replaceState({}, "", cleanUrl);
       // Fade out — overlay is already visible covering the page
       requestAnimationFrame(() => {
@@ -444,14 +517,15 @@ function initNavbar() {
         || link.hasAttribute("target")
         || link.dataset.noTransition === "true") return;
 
-    // Skip same-page anchor links (e.g. products.html#about while on products.html)
+        // Skip same-page anchor links (e.g. products.html#about while on products.html)
     const currentPage = window.location.pathname.split("/").pop() || "index.html";
     if (href.includes("#")) {
       const linkPage = href.split("#")[0];
       if (!linkPage || linkPage === currentPage) return;
     }
 
-    e.preventDefault();
+        e.preventDefault();
+
     transitionTo(href);
   });
 }
@@ -625,6 +699,7 @@ function applyHomepageContent() {
   const footerBottom = document.querySelectorAll('.site-footer .footer-bottom span');
   if (footerBottom[0]) footerBottom[0].textContent = content.footerCopyright || defaults.footerCopyright;
   if (footerBottom[1]) footerBottom[1].textContent = content.footerTagline || defaults.footerTagline;
+  renderFooterCategoryLinks();
 }
 
 function setText(selector, contentVal, defaultVal) {
@@ -656,23 +731,24 @@ function renderProductCard(p, toneIndex, topRank = 0) {
     ? `<span class="badge-rank rank-${topRank}"><span class="fire">🔥</span>Top ${topRank}</span>`
     : "";
 
+  const categoryLabels = getMergedCategoryLabels();
   return `
   <article class="card-product" data-id="${p.id}" data-category="${p.category}" data-name="${p.name.toLowerCase()}">
-    <a href="product-details.html?id=${p.id}" class="card-media ${tone}" aria-label="View ${p.name}">
-      <span class="badge-cat">${CATEGORY_LABELS[p.category]}</span>
+    <a href="./product-details.html?id=${p.id}" class="card-media ${tone}" aria-label="View ${p.name}">
+      <span class="badge-cat">${categoryLabels[p.category] || p.category}</span>
       <span class="badge-stock ${p.stock}"><span class="dot"></span>${STOCK_LABELS[p.stock]}</span>
       ${rankBadge}
       ${mediaContent}
     </a>
     <div class="card-body">
-      <h4><a href="product-details.html?id=${p.id}">${p.name}</a></h4>
+      <h4><a href="./product-details.html?id=${p.id}">${p.name}</a></h4>
       <p class="card-desc">${p.short}</p>
-      <div class="card-price-row">
-        <span class="card-price">₱${Number(p.price || 0).toFixed(2)}</span>
+            <div class="card-price-row">
+        <span class="card-price">${p.discount && p.discount.percentage > 0 ? `<span style="text-decoration:line-through; color:var(--ink-faint); font-size:0.8em;">₱${Number(p.price).toFixed(2)}</span> ₱${Number(p.discount.discountedPrice).toFixed(2)}` : `₱${Number(p.price || 0).toFixed(2)}`}</span>
       </div>
       <div class="card-actions">
-        <a class="btn btn-outline" href="product-details.html?id=${p.id}">View Details</a>
-        <a class="btn btn-primary order-now" href="${MESSENGER_URL}" target="_blank" rel="noopener">${p.stock === "out" ? "Notify Me" : "Order Now"}</a>
+        <a class="btn btn-outline" href="./product-details.html?id=${p.id}">View Details</a>
+        <button class="btn btn-primary btn-sm add-to-cart-btn" data-id="${p.id}" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg> Add to Cart</button>
       </div>
     </div>
   </article>`;
@@ -722,14 +798,26 @@ function initProductsPage() {
   if (!grid) return;
 
   const products = getProducts();
+  const categoryLabels = getMergedCategoryLabels();
   const searchInput = document.querySelector("#product-search");
-  const pills = document.querySelectorAll(".filter-pills .pill");
+  const pillsContainer = document.querySelector(".filter-pills");
   const emptyState = document.querySelector(".empty-state");
   const resultsCount = document.querySelector("#results-count");
   const topSellersGrid = document.querySelector("#top-sellers-grid");
   const suggestionBox = document.querySelector("#search-suggestions");
 
   let activeCategory = "all";
+
+  function renderCategoryPills() {
+    if (!pillsContainer) return;
+    pillsContainer.innerHTML = `<button class="pill active" data-category="all">All</button>` +
+      Object.entries(categoryLabels)
+        .map(([value, label]) => `<button class="pill" data-category="${value}">${label}</button>`)
+        .join("");
+  }
+
+  renderCategoryPills();
+  const pills = pillsContainer ? pillsContainer.querySelectorAll(".pill") : [];
 
   function getSearchMatches(term) {
     const normalized = (term || "").trim().toLowerCase();
@@ -787,7 +875,7 @@ function initProductsPage() {
     suggestionBox.innerHTML = matches.map(p => `
       <button type="button" class="suggestion-item" data-suggestion="${p.name}" data-product-id="${p.id}">
         <span>${p.name}</span>
-        <span>${CATEGORY_LABELS[p.category] || ""}</span>
+        <span>${categoryLabels[p.category] || ""}</span>
       </button>
     `).join("");
     suggestionBox.querySelectorAll(".suggestion-item").forEach(btn => {
@@ -797,7 +885,7 @@ function initProductsPage() {
         searchInput.value = btn.dataset.suggestion || btn.textContent.trim();
         suggestionBox.classList.remove("show");
         if (productId) {
-          window.location.href = `product-details.html?id=${productId}`;
+          window.location.href = `./product-details.html?id=${productId}`;
           return;
         }
         paint();
@@ -850,7 +938,7 @@ function initProductsPage() {
   // Honor ?category= deep link
   const params = new URLSearchParams(window.location.search);
   const cat = params.get("category");
-  if (cat && CATEGORY_LABELS[cat]) {
+  if (cat && categoryLabels[cat]) {
     activeCategory = cat;
     pills.forEach(p => p.classList.toggle("active", p.dataset.category === cat));
   }
@@ -902,9 +990,17 @@ function initProductDetailsPage() {
       : getIcon(product.icon || "jar");
   }
 
-  setText("#detail-category", CATEGORY_LABELS[product.category] || product.category);
+  const detailCategoryLabels = getMergedCategoryLabels();
+  setText("#detail-category", detailCategoryLabels[product.category] || product.category);
   setText("#detail-name", product.name);
-  setText("#detail-price", `₱${Number(product.price || 0).toFixed(2)}`);
+  const detailPriceEl = document.querySelector("#detail-price");
+  if (detailPriceEl) {
+    if (product.discount && product.discount.percentage > 0) {
+      detailPriceEl.innerHTML = `<span style="text-decoration:line-through; color:var(--ink-faint); font-size:0.8em;">₱${Number(product.price).toFixed(2)}</span> ₱${Number(product.discount.discountedPrice).toFixed(2)} <span style="background:var(--rose-deep); color:white; padding:2px 8px; border-radius:999px; font-size:.7rem; font-weight:700; vertical-align:middle;">-${product.discount.percentage}%</span>`;
+    } else {
+      detailPriceEl.textContent = `₱${Number(product.price || 0).toFixed(2)}`;
+    }
+  }
 
   const stockBadge = document.querySelector("#detail-stock");
   if (stockBadge) {
@@ -921,12 +1017,25 @@ function initProductDetailsPage() {
     `).join("");
   }
 
-  const orderBtn = document.querySelector("#detail-order-btn");
+    const orderBtn = document.querySelector("#detail-order-btn");
   if (orderBtn) {
     orderBtn.href = '#';
     orderBtn.dataset.id = product.id;
     orderBtn.classList.add('order-now');
     if (product.stock === "out") orderBtn.textContent = "Ask to Be Notified";
+  }
+
+  // Wire detail page "Add to Cart" button
+  const detailAddToCart = document.getElementById("detail-add-to-cart-btn");
+  if (detailAddToCart) {
+    detailAddToCart.addEventListener("click", function(e) {
+      e.preventDefault();
+      if (product.stock === "out") {
+        showToast("This product is currently out of stock.");
+        return;
+      }
+      addToCart(product);
+    });
   }
 
   // Related products (same category, excluding current)
@@ -967,7 +1076,7 @@ function createReceiptModal() {
       <div class="modal-head">
         <div>
           <h3>Order Receipt</h3>
-          <p>Enter your Messenger name, quantity, and a note.</p>
+          <p>Enter your details, quantity, and optional note to prepare your order.</p>
         </div>
         <button class="modal-close" data-receipt-close aria-label="Close">✕</button>
       </div>
@@ -996,16 +1105,13 @@ function createReceiptModal() {
         </div>
         <div style="display:flex; gap:10px; margin-top:12px;">
           <button class="btn btn-outline" data-receipt-close>Cancel</button>
-          <button class="btn btn-primary" id="rcpt-generate">Generate & Open Messenger</button>
+          <button class="btn btn-primary" id="rcpt-generate">Generate Receipt</button>
         </div>
         <div style="margin-top:12px; color:var(--ink-soft); font-size:.95rem;">
           <label style="display:block; margin-bottom:6px; font-weight:700;">Prepared Message</label>
-          <textarea id="rcpt-preview-text" rows="6" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--line); font-family:inherit;"> </textarea>
-          <div style="display:flex; gap:8px; margin-top:8px;">
-            <button class="btn btn-ghost" id="rcpt-copy-btn">Copy Message</button>
-            <div style="align-self:center; color:var(--ink-soft); font-size:.9rem;">If automatic paste is blocked, paste this into Messenger.</div>
-          </div>
-          <p style="margin-top:10px; color:var(--ink-soft); font-size:.9rem;">Generate will copy the message and open Messenger automatically. Paste it into the chat to send.</p>
+                    <textarea id="rcpt-preview-text" rows="6" style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--line); font-family:inherit;" readonly></textarea>
+          <p style="margin-top:10px; color:var(--ink-soft); font-size:.9rem;">Review the message above, then confirm to copy it and open Messenger.</p>
+          <button class="btn btn-primary btn-block" id="rcpt-open-messenger" style="display:none; margin-top:10px;">Confirm &amp; Open Messenger</button>
         </div>
       </div>
     </div>
@@ -1019,30 +1125,11 @@ function createReceiptModal() {
     }
   });
 
-  // Quantity change updates total
+    // Quantity change updates total
   document.getElementById('rcpt-quantity').addEventListener('input', () => {
     const pr = parseFloat(document.getElementById('rcpt-product').dataset.price || 0);
     updateTotalDisplay(pr);
   });
-
-  // Copy button
-  setTimeout(() => {
-    const copyBtn = document.getElementById('rcpt-copy-btn');
-    if (copyBtn) {
-      copyBtn.addEventListener('click', async () => {
-        const txt = document.getElementById('rcpt-preview-text').value || '';
-        if (!txt.trim()) { showToast('Nothing to copy yet'); return; }
-        try {
-          await navigator.clipboard.writeText(txt);
-          showToast('Message copied to clipboard');
-        } catch {
-          fallbackSelectAndCopy('rcpt-preview-text');
-        }
-        window.open(MESSENGER_URL, '_blank');
-        wrap.classList.remove('open');
-      });
-    }
-  }, 50);
 }
 
 /* ---------- Open receipt modal for a product ---------- */
@@ -1064,10 +1151,22 @@ function openReceiptModalForProduct(product) {
   qtyInput.max = Number(product.quantity || 1);
   document.getElementById('rcpt-note').value = '';
 
+  // Reset to the "not yet generated" state
+  const genBtn = document.getElementById('rcpt-generate');
+  const openBtn = document.getElementById('rcpt-open-messenger');
+  const previewText = document.getElementById('rcpt-preview-text');
+  genBtn.style.display = '';
+  genBtn.disabled = false;
+  openBtn.style.display = 'none';
+  previewText.value = '';
+
   updateTotalDisplay(product.price || 0);
 
-  document.getElementById('rcpt-generate').onclick = function () {
+  genBtn.onclick = function () {
     generateReceipt(product);
+  };
+  openBtn.onclick = function () {
+    confirmSendReceipt(product);
   };
 }
 
@@ -1078,7 +1177,7 @@ function updateTotalDisplay(price) {
   document.getElementById('rcpt-total').textContent = `₱${total}`;
 }
 
-/* ---------- Generate receipt ---------- */
+/* ---------- Generate receipt (review step — does NOT open Messenger yet) ---------- */
 async function generateReceipt(product) {
   const messenger = (document.getElementById('rcpt-messenger').value || '').trim();
   const qty = parseInt(document.getElementById('rcpt-quantity').value, 10) || 1;
@@ -1127,7 +1226,19 @@ async function generateReceipt(product) {
   };
   appendOrderHistory(order);
 
-  // Copy message and open Messenger
+  // Reveal the receipt for review — do not redirect yet
+  const genBtn = document.getElementById('rcpt-generate');
+  const openBtn = document.getElementById('rcpt-open-messenger');
+  if (genBtn) genBtn.style.display = 'none';
+  if (openBtn) openBtn.style.display = '';
+  showToast('Receipt ready — review it, then confirm to open Messenger.');
+}
+
+/* ---------- Confirm & send: only runs after the user has reviewed the receipt ---------- */
+async function confirmSendReceipt(product) {
+  const message = (document.getElementById('rcpt-preview-text')?.value || '').trim();
+  if (!message) return;
+
   try {
     await navigator.clipboard.writeText(message);
     showToast('Message copied to clipboard');
@@ -1202,23 +1313,32 @@ function initOrderHistoryPage() {
 
     if (list) {
       list.innerHTML = history.map(order => {
-        const item = order.items[0] || {};
+        const itemCount = order.items.length;
+        const itemsHTML = order.items.map(item => `
+          <div class="order-line order-item-row">
+            <div class="order-item-name">${item.name || 'Product'}</div>
+            <div class="order-item-qty">${item.quantity || 0} × ₱${Number(item.unitPrice || 0).toFixed(2)}</div>
+            <div class="order-item-total">₱${Number(item.totalPrice || 0).toFixed(2)}</div>
+          </div>
+        `).join('');
+
         return `
-          <article class="order-card">
-            <div class="order-card-head">
+          <details class="order-card">
+            <summary class="order-card-head">
               <div>
                 <div class="order-id">Order ${order.orderId}</div>
                 <div class="order-date">${formatOrderDate(order.orderDate)}</div>
               </div>
-              <span class="order-status">${order.status}</span>
-            </div>
+              <div class="order-summary">
+                <span>${itemCount} item${itemCount === 1 ? '' : 's'}</span>
+                <span class="order-total">₱${Number(order.totalPrice || 0).toFixed(2)}</span>
+                <span class="order-status">${order.status}</span>
+              </div>
+            </summary>
             <div class="order-card-body">
-              <div class="order-line"><strong>${item.name || 'Product'}</strong></div>
-              <div class="order-line">Quantity: ${item.quantity || 0}</div>
-              <div class="order-line">Unit price: ₱${Number(item.unitPrice || 0).toFixed(2)}</div>
-              <div class="order-line">Total: ₱${Number(order.totalPrice || 0).toFixed(2)}</div>
+              ${itemsHTML}
             </div>
-          </article>
+          </details>
         `;
       }).join('');
     }
@@ -1311,18 +1431,17 @@ function initAdminAuth() {
     <div class="admin-login-card">
       <h2>Admin Login</h2>
       <p>Enter the password to access the dashboard.</p>
-      <form id="admin-login-form">
+            <form id="admin-login-form">
         <input type="password" id="admin-password" name="password" placeholder="Password" autocomplete="current-password" required>
         <div style="display:flex; gap:8px; margin-top:8px;">
-          <button type="button" id="admin-back-btn" style="flex:1; background:#f1f1f1; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Back</button>
-          <button type="submit" style="flex:1;">Enter</button>
+          <button type="button" id="admin-back-btn" class="btn btn-ghost" style="flex:1;">Back</button>
+          <button type="submit" class="btn btn-primary" style="flex:1;">Enter</button>
         </div>
-                <div style="display:flex; justify-content:space-between; margin-top:10px; gap:8px;">
-          <button type="button" id="forgot-password-btn" style="flex:1; background:#eee; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Forgot Password</button>
-          <button type="button" id="change-password-sidebar-btn" style="flex:1; background:#eee; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Change Password</button>
+                                <div style="margin-top:10px;">
+          <button type="button" id="forgot-password-btn" class="btn btn-ghost" style="width:100%;">Forgot Password</button>
         </div>
         <div style="margin-top:8px;">
-          <button type="button" id="reset-password-btn" style="width:100%; background:#f44336; color:#fff; border-radius:10px; padding:10px; border:none; cursor:pointer;" title="Requires security key">Reset to Default Password</button>
+          <button type="button" id="reset-password-btn" class="btn btn-primary" style="width:100%; background:#f44336;">Reset to Default Password</button>
         </div>
         <div class="admin-login-error" id="admin-login-error"></div>
       </form>
@@ -1346,14 +1465,14 @@ function initAdminAuth() {
             <input type="password" id="current-password" name="currentPassword" placeholder="Current password" autocomplete="current-password" required>
             <input type="password" id="new-password" name="newPassword" placeholder="New password (min 4 chars)" autocomplete="new-password" required>
             <input type="password" id="confirm-password" name="confirmPassword" placeholder="Confirm new password" autocomplete="new-password" required>
-            <div style="display:flex; gap:8px; margin-top:8px;">
-              <button type="button" id="password-modal-cancel" style="flex:1; background:#f1f1f1; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Cancel</button>
-              <button type="submit" style="flex:1;">Save Password</button>
+                        <div style="display:flex; gap:8px; margin-top:8px;">
+              <button type="button" id="password-modal-cancel" class="btn btn-ghost" style="flex:1;">Cancel</button>
+              <button type="submit" class="btn btn-primary" style="flex:1;">Save Password</button>
             </div>
           ` : `
             <div style="padding: 12px 0; color:#333;">If you forgot the admin password, please contact the system administrator to reset it.</div>
             <div style="display:flex; gap:8px; margin-top:8px;">
-              <button type="button" id="password-modal-cancel" style="flex:1; background:#f1f1f1; color:#222; border-radius:10px; padding:10px; border:none; cursor:pointer;">Close</button>
+              <button type="button" id="password-modal-cancel" class="btn btn-ghost" style="flex:1;">Close</button>
             </div>
           `}
           <div class="admin-login-error" id="password-action-error"></div>
@@ -1877,7 +1996,7 @@ function initAdminProducts() {
         <td>${escapeHtml(p.name)}</td>
         <td>${escapeHtml(String(p.id))}</td>
         <td>${escapeHtml(p.category)}</td>
-        <td>₱${Number(p.price).toFixed(2)}</td>
+                <td>${p.discount && p.discount.percentage > 0 ? `<span style="text-decoration:line-through; color:var(--ink-faint);">₱${Number(p.price).toFixed(2)}</span> <strong style="color:var(--rose-deep);">₱${Number(p.discount.discountedPrice).toFixed(2)}</strong>` : `₱${Number(p.price).toFixed(2)}`}</td>
         <td>${Number(p.quantity ?? 0)}</td>
         <td>${stockBadge(effectiveStock)}</td>
         <td>${escapeHtml(p.lastUpdated || '—')}</td>
@@ -2005,6 +2124,421 @@ function initScrollReveal() {
   mutationObserver.observe(document.body, { childList: true, subtree: true });
 }
 
+// --- shopping-cart ---
+/* =================================================================
+   JJ — Shopping Cart (storefront only, persisted in localStorage)
+   ================================================================= */
+
+const CART_STORAGE_KEY = "jj_shopping_cart";
+
+/* Cart state — single source of truth: array of {id, name, price, quantity, image, icon} */
+let cartItems = [];
+
+function loadCart() {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    cartItems = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(cartItems)) cartItems = [];
+  } catch (e) { cartItems = []; }
+}
+
+function saveCart() {
+  localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cartItems));
+}
+
+function syncCartWithProducts() {
+  const products = getProducts();
+  const validIds = new Set(products.map((product) => String(product.id)));
+  const beforeLength = cartItems.length;
+  cartItems = cartItems.filter((item) => validIds.has(String(item.id)));
+  if (cartItems.length !== beforeLength) {
+    saveCart();
+    updateCartUI();
+    renderCartDrawer();
+  }
+}
+
+function getCartTotal() {
+  return cartItems.reduce((sum, item) => sum + (item.price || 0) * (item.quantity || 0), 0);
+}
+
+function getCartCount() {
+  return cartItems.reduce((sum, item) => sum + (item.quantity || 0), 0);
+}
+
+function addToCart(product) {
+  const existing = cartItems.find(i => String(i.id) === String(product.id));
+  if (existing) {
+    existing.quantity = (existing.quantity || 0) + 1;
+  } else {
+    cartItems.push({
+      id: product.id,
+      name: product.name,
+      price: product.price || 0,
+      quantity: 1,
+      image: product.image || null,
+      icon: product.icon || 'jar'
+    });
+  }
+  saveCart();
+  updateCartUI();
+  showToast('Added to cart');
+}
+
+function removeFromCart(productId) {
+  cartItems = cartItems.filter(i => String(i.id) !== String(productId));
+  saveCart();
+  updateCartUI();
+  renderCartDrawer();
+}
+
+function updateCartQuantity(productId, newQty) {
+  const item = cartItems.find(i => String(i.id) === String(productId));
+  if (!item) return;
+  if (newQty <= 0) {
+    removeFromCart(productId);
+    return;
+  }
+  item.quantity = newQty;
+  saveCart();
+  updateCartUI();
+  renderCartDrawer();
+}
+
+/* Update cart badge + toggle button text */
+function updateCartUI() {
+  const badge = document.getElementById("cart-badge");
+  if (badge) {
+    const count = getCartCount();
+    badge.textContent = count;
+    badge.classList.toggle("hidden", count === 0);
+  }
+}
+
+/* ---------- Cart Drawer ---------- */
+function initCartDrawer() {
+  // Create drawer element if not exists
+  if (document.getElementById("cart-drawer")) return;
+
+  const overlay = document.createElement("div");
+  overlay.id = "cart-drawer-overlay";
+  overlay.className = "modal-overlay";
+  overlay.setAttribute("aria-hidden", "true");
+  overlay.innerHTML = `
+    <div class="modal cart-drawer" id="cart-drawer">
+      <div class="modal-head">
+        <div>
+          <h3>Shopping Cart</h3>
+          <p id="cart-count-label">0 items</p>
+        </div>
+        <button class="modal-close" id="cart-drawer-close" aria-label="Close cart">✕</button>
+      </div>
+      <div id="cart-drawer-body" style="flex:1; overflow-y:auto; padding:0 4px;">
+        <!-- Cart items rendered here -->
+      </div>
+      <div id="cart-drawer-footer" style="border-top:1px solid var(--line); padding-top:16px; margin-top:8px;">
+        <div style="display:flex; justify-content:space-between; font-weight:700; font-size:1.1rem; margin-bottom:12px;">
+          <span>Subtotal</span>
+          <span id="cart-drawer-total">₱0.00</span>
+        </div>
+        <button id="cart-send-order-btn" class="btn btn-primary btn-block">Review Order</button>
+        <div id="cart-receipt-preview" style="display:none; margin-top:14px;">
+          <label style="display:block; margin-bottom:6px; font-weight:700; font-size:.95rem;">Prepared Message</label>
+          <textarea id="cart-receipt-text" rows="6" readonly style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--line); font-family:inherit;"></textarea>
+          <p style="margin-top:8px; color:var(--ink-soft); font-size:.85rem;">Review the message above, then confirm to copy it and open Messenger.</p>
+          <button id="cart-confirm-messenger-btn" class="btn btn-primary btn-block" style="margin-top:8px;">Confirm &amp; Open Messenger</button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+
+  // Close handlers
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay || e.target.closest("#cart-drawer-close")) {
+      overlay.classList.remove("open");
+      overlay.setAttribute("aria-hidden", "true");
+    }
+  });
+
+  // Wire send order button (review step) + confirm button (actual send)
+  document.getElementById("cart-send-order-btn").addEventListener("click", reviewCartOrder);
+  document.getElementById("cart-confirm-messenger-btn").addEventListener("click", confirmCartMessenger);
+
+  renderCartDrawer();
+}
+
+function openCartDrawer() {
+  const overlay = document.getElementById("cart-drawer-overlay");
+  if (!overlay) return;
+  renderCartDrawer();
+  overlay.classList.add("open");
+  overlay.setAttribute("aria-hidden", "false");
+}
+
+function renderCartDrawer() {
+  const body = document.getElementById("cart-drawer-body");
+  const totalEl = document.getElementById("cart-drawer-total");
+  const countLabel = document.getElementById("cart-count-label");
+  const sendBtn = document.getElementById("cart-send-order-btn");
+  if (!body) return;
+  resetCartReviewState();
+
+  if (!cartItems.length) {
+    body.innerHTML = '<div class="empty-state show" style="padding:40px 10px;"><h4>Your cart is empty</h4><p>No items added to your shopping cart yet. Browse products and add items to your cart.</p></div>';
+    if (totalEl) totalEl.textContent = '₱0.00';
+    if (countLabel) countLabel.textContent = '0 items';
+    if (sendBtn) sendBtn.disabled = true;
+    resetCartReviewState();
+    return;
+  }
+
+  if (sendBtn) sendBtn.disabled = false;
+  if (countLabel) countLabel.textContent = `${getCartCount()} items`;
+
+    body.innerHTML = cartItems.map(item => {
+    const thumb = item.image
+      ? `<a href="./product-details.html?id=${item.id}" style="flex-shrink:0;"><img src="${item.image}" alt="${item.name}" style="width:56px;height:56px;object-fit:cover;border-radius:10px;display:block;"></a>`
+      : `<a href="./product-details.html?id=${item.id}" style="flex-shrink:0;"><div style="width:56px;height:56px;border-radius:10px;background:var(--blush-soft);display:flex;align-items:center;justify-content:center;color:var(--rose-deep);font-size:1.5rem;">${getIcon(item.icon || 'jar')}</div></a>`;
+    return `
+      <div class="cart-item" data-id="${item.id}" style="display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);">
+        ${thumb}
+        <div style="flex:1;min-width:0;">
+          <a href="./product-details.html?id=${item.id}" style="font-weight:600;font-size:.92rem;color:var(--ink);text-decoration:none; white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block;">${item.name}</a>
+          <div style="color:var(--rose-deep);font-weight:700;font-size:.92rem;margin-top:2px;">₱${Number(item.price).toFixed(2)}</div>
+        </div>
+        <div class="cart-qty-controls" style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-sm btn-ghost cart-qty-minus" data-id="${item.id}" style="min-width:32px;width:32px;height:32px;padding:0;">−</button>
+          <input type="number" class="cart-qty-input" value="${item.quantity}" min="0" max="999" data-id="${item.id}" style="width:44px;height:36px;text-align:center;border:1px solid var(--line);border-radius:8px;font-size:.85rem;padding:0;box-sizing:border-box;">
+          <button class="btn btn-sm btn-ghost cart-qty-plus" data-id="${item.id}" style="min-width:32px;width:32px;height:32px;padding:0;">+</button>
+          <button class="btn btn-ghost cart-item-remove" data-id="${item.id}" aria-label="Remove" style="min-width:32px;width:32px;height:32px;padding:0;color:var(--ink-faint);">✕</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  // Wire quantity controls
+  body.querySelectorAll(".cart-qty-minus").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      const item = cartItems.find(i => String(i.id) === String(id));
+      if (item) updateCartQuantity(id, item.quantity - 1);
+    });
+  });
+  body.querySelectorAll(".cart-qty-plus").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.id;
+      const item = cartItems.find(i => String(i.id) === String(id));
+      if (item) updateCartQuantity(id, (item.quantity || 0) + 1);
+    });
+  });
+  body.querySelectorAll(".cart-qty-input").forEach(input => {
+    input.addEventListener("change", () => {
+      const id = input.dataset.id;
+      const val = parseInt(input.value, 10);
+      if (!isNaN(val) && val >= 0) updateCartQuantity(id, val);
+      else renderCartDrawer();
+    });
+  });
+  body.querySelectorAll(".cart-item-remove").forEach(btn => {
+    btn.addEventListener("click", () => removeFromCart(btn.dataset.id));
+  });
+
+  // Update total
+  if (totalEl) totalEl.textContent = `₱${getCartTotal().toFixed(2)}`;
+}
+
+function resetCartReviewState() {
+  const preview = document.getElementById("cart-receipt-preview");
+  const sendBtn = document.getElementById("cart-send-order-btn");
+  const textArea = document.getElementById("cart-receipt-text");
+  if (preview) preview.style.display = "none";
+  if (sendBtn) { sendBtn.style.display = ""; sendBtn.textContent = "Review Order"; }
+  if (textArea) textArea.value = "";
+}
+
+/* ---------- Review step: build message, save order + stock, show for review ---------- */
+function reviewCartOrder() {
+  if (!cartItems.length) {
+    showToast('Your cart is empty.');
+    return;
+  }
+
+  const lines = cartItems.map(item => {
+    const subtotal = (item.price || 0) * (item.quantity || 0);
+    return `${item.name} × ${item.quantity} = ₱${subtotal.toFixed(2)}`;
+  });
+  const total = getCartTotal().toFixed(2);
+  const message = `Hello! I would like to order the following:\n\n${lines.join('\n')}\n\nTotal: ₱${total}\n\nThank you!`;
+
+  // Save order history
+  const order = {
+    orderId: `JJ-${Date.now()}`,
+    createdAt: new Date().toISOString(),
+    orderDate: new Date().toISOString(),
+    status: 'Pending',
+    items: cartItems.map(item => ({
+      productId: item.id, name: item.name, quantity: item.quantity,
+      unitPrice: item.price || 0, totalPrice: (item.price || 0) * (item.quantity || 0)
+    })),
+    totalPrice: Number(total)
+  };
+  appendOrderHistory(order);
+
+  // Decrement stock per item
+  const products = getProducts();
+  cartItems.forEach(cartItem => {
+    const idx = products.findIndex(p => String(p.id) === String(cartItem.id));
+    if (idx !== -1) {
+      const updatedQuantity = Math.max(0, Number(products[idx].quantity || 0) - (cartItem.quantity || 0));
+      products[idx].quantity = updatedQuantity;
+      products[idx].stock = getStockFromQuantity(updatedQuantity);
+      products[idx].salesCount = (products[idx].salesCount || 0) + (cartItem.quantity || 0);
+    }
+  });
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(products));
+  window.dispatchEvent(new Event('products-updated'));
+
+  // Show for review
+  const textArea = document.getElementById("cart-receipt-text");
+  const preview = document.getElementById("cart-receipt-preview");
+  const sendBtn = document.getElementById("cart-send-order-btn");
+  if (textArea) textArea.value = message;
+  if (preview) preview.style.display = "";
+  if (sendBtn) sendBtn.style.display = "none";
+  showToast('Order ready — review it, then confirm to open Messenger.');
+}
+
+/* ---------- Confirm step: only runs after the user has reviewed the receipt ---------- */
+async function confirmCartMessenger() {
+  const message = (document.getElementById("cart-receipt-text")?.value || '').trim();
+  if (!message) return;
+
+  try {
+    await navigator.clipboard.writeText(message);
+    showToast('Order message copied to clipboard');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = message;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); showToast('Order message copied'); } catch { showToast('Copy failed — please copy manually'); }
+    document.body.removeChild(ta);
+  }
+
+  window.open(MESSENGER_URL, '_blank');
+  cartItems = [];
+  saveCart();
+  updateCartUI();
+  const overlay = document.getElementById("cart-drawer-overlay");
+  if (overlay) {
+    overlay.classList.remove("open");
+    overlay.setAttribute("aria-hidden", "true");
+  }
+}
+
+// --- background-slideshow ---
+/* =================================================================
+   JJ — Full-page background image slideshow (site-wide)
+   ================================================================= */
+
+function initBackgroundSlideshow() {
+  // Respect prefers-reduced-motion: show first image only, no transition
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    // Image array — relative paths (no leading /) for cross-deployment compatibility
+  const images = [
+    'background/photo1.jpg',
+    'background/photo2.jpg',
+    'background/photo4.jpg',
+    'background/photo5.jpg',
+    'background/photo6.jpg'
+  ];
+
+  if (!images.length) return;
+
+  // Create container element (only once)
+  if (document.getElementById('bg-slideshow')) return;
+
+  const container = document.createElement('div');
+  container.id = 'bg-slideshow';
+  // Positioned fixed behind all content
+  container.setAttribute('aria-hidden', 'true');
+  document.body.prepend(container);
+
+  // Two layers for crossfade
+  const layerA = document.createElement('div');
+  layerA.className = 'bg-slide-layer';
+  layerA.style.opacity = '1';
+  container.appendChild(layerA);
+
+  const layerB = document.createElement('div');
+  layerB.className = 'bg-slide-layer';
+  layerB.style.opacity = '0';
+  container.appendChild(layerB);
+
+  // Semi-transparent overlay for legibility
+  const overlay = document.createElement('div');
+  overlay.className = 'bg-slide-overlay';
+  container.appendChild(overlay);
+
+  let currentIndex = 0;
+  let nextIndex = 1;
+  let isLayerA = true; // true = layerA visible, false = layerB visible
+  let intervalId = null;
+
+  function setLayer(el, idx) {
+    el.style.backgroundImage = `url(${images[idx]})`;
+  }
+
+  // Preload an image into browser cache
+  function preload(idx) {
+    const img = new Image();
+    img.src = images[idx];
+  }
+
+  function advance() {
+    const visibleLayer = isLayerA ? layerA : layerB;
+    const hiddenLayer = isLayerA ? layerB : layerA;
+
+    // Set next image on hidden layer
+    setLayer(hiddenLayer, nextIndex);
+    hiddenLayer.style.opacity = '0';
+
+    // Force reflow then fade in
+    hiddenLayer.offsetHeight; // eslint-disable-line no-unused-expressions
+    visibleLayer.style.opacity = '0';
+    hiddenLayer.style.opacity = '1';
+
+    // Update indices
+    currentIndex = nextIndex;
+    nextIndex = (nextIndex + 1) % images.length;
+    isLayerA = !isLayerA;
+
+    // Preload the next-next image
+    preload((nextIndex + 1) % images.length);
+  }
+
+  // Initialize
+  setLayer(layerA, 0);
+  setLayer(layerB, 1);
+  preload(2);
+  preload(3);
+  preload(4);
+
+  if (prefersReducedMotion) {
+    // No animation — just show first image
+    layerA.style.opacity = '1';
+    layerB.style.opacity = '0';
+    return;
+  }
+
+  // Start cycling
+  intervalId = setInterval(advance, 6000);
+}
+
 // --- bootstrap ---
 /* Admin sidebar toggle — slides sidebar in/out on tablet & mobile */
 function initAdminSidebar() {
@@ -2029,10 +2563,79 @@ function initAdminSidebar() {
     else open();
   });
   if (backdrop) backdrop.addEventListener("click", close);
-  /* Close sidebar when clicking a nav link inside it */
-  sidebar.querySelectorAll("a").forEach(a => a.addEventListener("click", close));
+        /* Close sidebar when clicking a nav link inside it.
+       Use stopImmediatePropagation to prevent initNavbar's document-level
+       intercept from calling preventDefault + transitionTo before the
+       browser has a chance to paint the sidebar closed state.
+       This lets the browser navigate normally — the sidebar closes
+       synchronously, and the new page loads with sidebar in default
+       (closed) state. */
+  sidebar.querySelectorAll("a").forEach(a => a.addEventListener("click", function(e){
+    close();
+    e.stopImmediatePropagation();
+  }));
 }
 document.addEventListener("DOMContentLoaded", function(){
+  // Load cart state from localStorage (storefront only, persisted across pages)
+  loadCart();
+  syncCartWithProducts();
+  initCartDrawer();
+  updateCartUI();
+
+  // Wire cart toggle button (storefront pages only;
+  // on admin page this element won't exist and the event listener is a no-op)
+  const cartToggle = document.getElementById("cart-toggle");
+  if (cartToggle) cartToggle.addEventListener("click", openCartDrawer);
+
+  // Wire "Add to Cart" buttons (delegated — handles dynamic cards)
+  document.body.addEventListener("click", function(e) {
+    const btn = e.target.closest(".add-to-cart-btn");
+    if (!btn) return;
+    e.preventDefault();
+    const id = btn.dataset.id;
+    const products = getProducts();
+    const product = products.find(p => String(p.id) === String(id));
+    if (!product) return;
+    // If product is out of stock, don't add
+    if (product.stock === "out") {
+      showToast("This product is currently out of stock.");
+      return;
+    }
+    addToCart(product);
+  });
+
+    // Full-page background slideshow (storefront only)
+  if (!document.querySelector(".admin-shell")) {
+    initBackgroundSlideshow();
+  }
+
+  // ---- Mobile: close admin sidebar on EVERY route change ----
+  // Attached at the navigation level, not per nav link.
+  // On mobile, any admin sidebar link click triggers close via the
+  // sidebar's own handler (stopImmediatePropagation). But we also
+  // watch document clicks for sidebar links that might bypass the
+  // sidebar handler (e.g., links outside the sidebar that change the page).
+  document.addEventListener("click", function(e) {
+    const link = e.target.closest("a");
+    if (!link) return;
+    const sidebar = document.querySelector(".admin-sidebar");
+    if (!sidebar) return;
+    const toggle = document.getElementById("admin-sidebar-toggle");
+    const backdrop = document.getElementById("admin-sidebar-backdrop");
+    // Only close if sidebar is open AND we're on a narrow viewport
+    if (!sidebar.classList.contains("open")) return;
+    if (window.innerWidth > 980) return;
+
+    const href = link.getAttribute("href");
+    if (!href || href.startsWith("http") || href.startsWith("#") || href.startsWith("//") || href.startsWith("javascript:")) return;
+
+    // Close sidebar before navigation
+    sidebar.classList.remove("open");
+    if (toggle) toggle.classList.remove("open");
+    if (backdrop) backdrop.classList.remove("open");
+    document.body.style.overflow = "";
+  });
+
   applyHomepageContent();
   initNavbar();
   initAdminSidebar();

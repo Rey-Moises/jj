@@ -405,6 +405,18 @@
 </div>
 
 
+<script>
+  (function(){
+    const btn = document.getElementById('admin-logout');
+    if (!btn) return;
+    btn.addEventListener('click', function(e){
+      e.preventDefault();
+      try{ sessionStorage.removeItem('jj_admin_authenticated'); }catch(_){ }
+      window.location.replace('index.html');
+    });
+  })();
+</script>
+
 <script src="dist/bundle.js"></script>
 </body>
 </html>
